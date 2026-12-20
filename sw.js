@@ -3,7 +3,7 @@
 var VERSION = 'bridges131-v1';
 var FILES = [
   './', './index.html', './styles.css', './plan.js', './app.js', './manifest.webmanifest',
-  './vendor/react.production.min.js', './vendor/react-dom.production.min.js', './vendor/htm.umd.js',
+  './lib/react.production.min.js', './lib/react-dom.production.min.js', './lib/htm.umd.js',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'
 ];
 
