@@ -1,10 +1,10 @@
 // Offline support: keeps the app files on the phone so it opens without signal.
 // Updates you upload show up the second time the app is opened.
-var VERSION = 'bridges131-v1';
+var VERSION = 'bridges131-v2';
 var FILES = [
   './', './index.html', './styles.css', './plan.js', './app.js', './manifest.webmanifest',
-  './lib/react.production.min.js', './lib/react-dom.production.min.js', './lib/htm.umd.js',
-  './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'
+  './react.production.min.js', './react-dom.production.min.js', './htm.umd.js',
+  './icon-192.png', './icon-512.png', './apple-touch-icon.png'
 ];
 
 self.addEventListener('install', function (e) {
