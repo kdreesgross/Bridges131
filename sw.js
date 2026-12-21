@@ -1,6 +1,6 @@
 // Offline support: keeps the app files on the phone so it opens without signal.
 // Updates you upload show up the second time the app is opened.
-var VERSION = 'bridges131-v2';
+var VERSION = 'bridges131-v4';
 var FILES = [
   './', './index.html', './styles.css', './plan.js', './app.js', './manifest.webmanifest',
   './react.production.min.js', './react-dom.production.min.js', './htm.umd.js',

@@ -10,17 +10,20 @@
     return q && /^\d{4}-\d{2}-\d{2}$/.test(q) ? q : P.toISO(new Date());
   }
 
+  function withDefaults(s) {
+    return Object.assign({ pattern: 'tuethu', moves: {}, auto: {}, blocks: {}, logs: [], skips: {}, dist: {}, rest: {} }, s);
+  }
+
   function load() {
+    var today = getToday();
     try {
       var raw = localStorage.getItem(STORE);
       if (raw) {
         var s = JSON.parse(raw);
-        if (s && s.version === 1 && Array.isArray(s.logs)) {
-          return Object.assign({ pattern: 'tuethu', moves: {}, auto: {}, blocks: {}, logs: [] }, s);
-        }
+        if (s && s.version === 1 && Array.isArray(s.logs)) return P.migrate(withDefaults(s), today);
       }
     } catch (e) { /* fall through to a fresh plan */ }
-    return P.initialState();
+    return P.initialState(today);
   }
 
   var TYPES = {
@@ -70,14 +73,17 @@
   }
 
   function dayInfo(state, idx, date) {
-    var runs = idx.planned[date] || [];
+    var all = idx.planned[date] || [];
+    var runs = all.filter(function (r) { return !P.isSkipped(state, r); });
+    var skipped = all.filter(function (r) { return P.isSkipped(state, r); });
     var logs = idx.logs[date] || [];
     var runLogs = logs.filter(function (l) { return l.type === 'run'; });
     return {
-      date: date, runs: runs, logs: logs, runLogs: runLogs,
+      date: date, runs: runs, skipped: skipped, logs: logs, runLogs: runLogs,
       actualMi: sum(runLogs.map(function (l) { return l.mi; })),
-      plannedMi: sum(runs.map(P.mid)),
+      plannedMi: sum(runs.map(function (r) { return P.mid(r, state); })),
       block: state.blocks[date],
+      rest: !!(state.rest && state.rest[date]),
       sc: logs.some(function (l) { return l.type === 'solidcore'; }),
       other: logs.some(function (l) { return l.type !== 'run' && l.type !== 'solidcore'; }),
       moved: runs.some(function (r) { return P.runDate(state, r) !== P.defaultDate(state, r); }),
@@ -87,7 +93,7 @@
   }
 
   function weekTotals(state, idx, w) {
-    var planned = sum(w.runs.map(P.mid));
+    var planned = sum(w.runs.filter(function (r) { return !P.isSkipped(state, r); }).map(function (r) { return P.mid(r, state); }));
     var actual = 0;
     for (var d = 0; d < 7; d++) actual += dayInfo(state, idx, P.addDays(w.start, d)).actualMi;
     return { planned: planned, actual: actual };
@@ -101,24 +107,35 @@
   // ---------- small pieces ----------
   function DayTile(props) {
     var i = props.info, today = props.today;
-    var cls = 'tile', main = null, sub = null;
+    var cls = 'tile', main = null, sub = null, flameMain = false;
     var past = i.date < today;
     if (i.runLogs.length) {
       cls += i.long ? ' t-donelong' : ' t-done';
       main = P.num(i.actualMi);
     } else if (i.runs.length) {
-      var r = i.runs.length === 1 ? P.rangeMi(i.runs[0].mi) : P.num(i.plannedMi);
-      if (i.block !== undefined) { cls += ' t-stuck'; main = r; }
+      var r = i.runs.length === 1 ? P.rangeMi(P.runMi(props.state, i.runs[0])) : P.num(i.plannedMi);
+      if (i.block !== undefined || i.rest) { cls += ' t-stuck'; main = r; }
       else if (past) { cls += ' t-miss'; main = r; }
       else { cls += i.race ? ' t-race' : i.long ? ' t-long' : ' t-run'; main = r; }
     } else if (i.block !== undefined) {
       cls += ' t-block';
       main = html`<${Icon} name="ban" size=${16} />`;
+    } else if (i.rest) {
+      cls += ' t-rest';
+      main = html`<span className="tile-word">rest</span>`;
+    } else if (i.skipped.length) {
+      cls += ' t-skip';
+      main = html`<span className="tile-word">skip</span>`;
+    } else if (i.sc) {
+      // Solidcore-only day: the flame is the tile's main mark.
+      flameMain = true;
+      main = html`<span className="or"><${Icon} name="flame" size=${28} sw=${2} /></span>`;
     }
     if (i.date === today) cls += ' t-today';
-    if (i.sc || i.other) {
+    var smallFlame = i.sc && !flameMain;
+    if (smallFlame || i.other) {
       sub = html`<span className="tile-sub">
-        ${i.sc ? html`<${Icon} name="flame" size=${13} sw=${2.2} />` : null}
+        ${smallFlame ? html`<${Icon} name="flame" size=${18} sw=${2.2} />` : null}
         ${i.other ? html`<span className="dot"></span>` : null}
       </span>`;
     }
@@ -133,7 +150,7 @@
     var cells = [];
     for (var d = 0; d < 7; d++) {
       var date = P.addDays(props.week.start, d);
-      cells.push(html`<${DayTile} key=${date} info=${dayInfo(props.state, props.idx, date)} today=${props.today} onTap=${props.onTap} />`);
+      cells.push(html`<${DayTile} key=${date} state=${props.state} info=${dayInfo(props.state, props.idx, date)} today=${props.today} onTap=${props.onTap} />`);
     }
     return html`<div className="wk">${cells}</div>`;
   }
@@ -202,7 +219,7 @@
         ${next ? html`<div className="hero-s">Next run: ${P.niceDate(next.date)} · ${miKm(next.plannedMi)}</div>` : null}
       </div>`;
     } else if (info.runs.length) {
-      var r0 = info.runs.length === 1 ? info.runs[0].mi : [info.plannedMi, info.plannedMi];
+      var r0 = info.runs.length === 1 ? P.runMi(state, info.runs[0]) : [info.plannedMi, info.plannedMi];
       hero = html`<div className=${'hero' + (info.long ? ' hero-long' : '')}>
         <div className="hero-k">${info.race ? 'Race day · Covered Bridges Half' : info.long ? "Today's long run" : "Today's run"}</div>
         <div><span className="big hero-n">${P.rangeMi(r0)}</span><span className="big hero-u"> mi</span><span className="hero-s"> · ${P.rangeKm(r0)} km</span></div>
@@ -217,7 +234,7 @@
     }
 
     var movedNotes = week.runs.filter(function (r) { return state.auto[r.id]; }).map(function (r) {
-      return P.DAYS_SHORT[P.dow(P.defaultDate(state, r))] + "'s " + P.rangeMi(r.mi) + ' mi → ' + P.DAYS_SHORT[P.dow(P.runDate(state, r))];
+      return P.DAYS_SHORT[P.dow(P.defaultDate(state, r))] + "'s " + P.rangeMi(P.runMi(state, r)) + ' mi → ' + P.DAYS_SHORT[P.dow(P.runDate(state, r))];
     });
     var sc = solidcoreInMonth(state, today < P.START ? P.START : today);
     var pct = tot.planned ? Math.min(100, Math.round(100 * tot.actual / tot.planned)) : 0;
@@ -249,7 +266,7 @@
         <div className="card">
           <div className="muted xs">Solidcore · ${P.MONTHS_LONG[P.fromISO(today < P.START ? P.START : today).getMonth()]}</div>
           <div><span className="big or" style=${{ fontSize: '30px' }}>${sc}</span><span className="big" style=${{ fontSize: '18px' }}> / ${P.SOLIDCORE_PER_MONTH}</span></div>
-          <div className="muted sm">${nextSc ? 'Next: ' + P.niceDate(nextSc.date) : 'Log one from the Log tab'}</div>
+          <div className="muted sm">${nextSc ? 'Next: ' + P.niceDate(nextSc.date) : 'Tap a day in Plan to add one'}</div>
         </div>
       </div>
       ${movedNotes.length ? html`<div className="card note-or"><${Icon} name="move" size=${16} /> Moved for days you can't run: ${movedNotes.join(', ')}.</div>` : null}
@@ -292,12 +309,13 @@
         <span><i className="sw" style=${{ background: 'var(--pink)' }}></i>run</span>
         <span><i className="sw" style=${{ background: 'var(--orange)' }}></i>long run</span>
         <span><i className="sw" style=${{ background: 'var(--pink-soft)' }}></i>to do</span>
-        <span className="or"><${Icon} name="flame" size=${13} /></span><span>Solidcore</span>
+        <span><span className="or"><${Icon} name="flame" size=${18} /></span>Solidcore</span>
+        <span><i className="sw sw-rest"></i>rest</span>
         <span><i className="sw sw-block"></i>can't run</span>
       </div>
       <div className="sticky-letters"><${Letters} /></div>
       ${rows}
-      <p className="muted sm center" style=${{ margin: '16px 0' }}>Tap a day to move a run, block the day, or log.</p>
+      <p className="muted sm center" style=${{ margin: '16px 0' }}>Tap a day to move, skip or change a run, plan Solidcore, or set a rest day.</p>
     </main>`;
   }
 
@@ -307,6 +325,52 @@
     var wi = P.weekIndexOf(date), week = wi >= 0 ? P.WEEKS[wi] : null;
     var noteState = useState(''), note = noteState[0], setNote = noteState[1];
     var delState = useState(null), confirmDel = delState[0], setConfirmDel = delState[1];
+    var edState = useState(null), editing = edState[0], setEditing = edState[1];
+    var evState = useState(''), editVal = evState[0], setEditVal = evState[1];
+    var eeState = useState(null), editErr = eeState[0], setEditErr = eeState[1];
+
+    function withWeek(fn) {
+      props.update(function (s) {
+        var n = fn(s);
+        return wi >= 0 ? P.rebalanceWeek(n, wi) : n;
+      });
+    }
+    function skipRun(run, on) {
+      withWeek(function (s) {
+        var skips = Object.assign({}, s.skips);
+        if (on) skips[run.id] = true; else delete skips[run.id];
+        return Object.assign({}, s, { skips: skips });
+      });
+      props.toast(on ? 'Run skipped' : 'Run back in the plan');
+    }
+    function saveDistance(run) {
+      var v = parseFloat(String(editVal).replace(',', '.'));
+      if (!(v > 0 && v <= 30)) { setEditErr('Enter miles, like 3.5'); return; }
+      props.update(function (s) {
+        var dist = Object.assign({}, s.dist);
+        if (run.mi[0] === run.mi[1] && Math.abs(v - run.mi[0]) < 0.01) delete dist[run.id]; else dist[run.id] = Math.round(v * 10) / 10;
+        return Object.assign({}, s, { dist: dist });
+      });
+      setEditing(null);
+      props.toast('Changed to ' + miKm(v));
+    }
+    function resetDistance(run) {
+      props.update(function (s) { var dist = Object.assign({}, s.dist); delete dist[run.id]; return Object.assign({}, s, { dist: dist }); });
+      props.toast('Back to the plan distance');
+    }
+    function setRest(on) {
+      withWeek(function (s) {
+        var rest = Object.assign({}, s.rest);
+        if (on) rest[date] = true; else delete rest[date];
+        return Object.assign({}, s, { rest: rest });
+      });
+      props.toast(on ? (info.runs.length ? 'Rest day set. Run moved to another day.' : 'Rest day set') : 'Rest day removed');
+      props.onClose();
+    }
+    function planSolidcore() {
+      props.add({ id: uid(), date: date, type: 'solidcore', min: null, mi: null });
+      props.toast(date > props.today ? 'Solidcore planned for ' + P.niceDate(date) : 'Solidcore logged for ' + P.niceDate(date));
+    }
 
     function moveRun(run, to) {
       props.update(function (s) {
@@ -330,18 +394,32 @@
     }
 
     var choices = [];
-    if (week) for (var d = 0; d < 7; d++) { var c = P.addDays(week.start, d); if (state.blocks[c] === undefined) choices.push(c); }
+    if (week) for (var d = 0; d < 7; d++) { var c = P.addDays(week.start, d); if (!P.isOff(state, c)) choices.push(c); }
 
     return html`<${Sheet} title=${P.niceDate(date, true)} onClose=${props.onClose}>
       ${week ? html`<div className="muted sm" style=${{ marginTop: '-6px', marginBottom: '12px' }}>${weekName(week)}</div>` : null}
       ${info.runs.map(function (r) {
-        var cur = P.runDate(state, r), def = P.defaultDate(state, r);
+        var cur = P.runDate(state, r), def = P.defaultDate(state, r), m = P.runMi(state, r);
+        var changed = state.dist && state.dist[r.id] != null;
         return html`<div key=${r.id} className="card">
           <div className="row">
-            <span><span className="big" style=${{ fontSize: '26px' }}>${P.rangeMi(r.mi)}</span> mi <span className="muted">· ${P.rangeKm(r.mi)} km</span></span>
+            <span><span className="big" style=${{ fontSize: '26px' }}>${P.rangeMi(m)}</span> mi <span className="muted">· ${P.rangeKm(m)} km</span></span>
             <span className=${'chip ' + (r.race ? 'chip-pk' : r.long ? 'chip-or' : '')}>${r.race ? 'race' : r.long ? 'long run' : 'run'}</span>
           </div>
-          ${cur !== def ? html`<div className="muted sm">Usually ${P.DAYS[P.dow(def)]}${state.auto[r.id] ? ' · moved for a blocked day' : ''}</div>` : null}
+          ${changed ? html`<div className="muted sm">Plan said ${P.rangeMi(r.mi)} mi · <button className="link" onClick=${function () { resetDistance(r); }}>Reset</button></div>` : null}
+          ${cur !== def ? html`<div className="muted sm">Usually ${P.DAYS[P.dow(def)]}${state.auto[r.id] ? ' · moved for a day off' : ''}</div>` : null}
+          ${editing === r.id
+            ? html`<div className="row" style=${{ gap: '8px', marginTop: '10px' }}>
+                <input className="input" inputMode="decimal" placeholder=${P.num(P.mid(r, state))} value=${editVal}
+                  onInput=${function (e) { setEditVal(e.target.value); setEditErr(null); }} style=${{ marginTop: 0 }} />
+                <span className="muted">mi</span>
+                <button className="btn-ghost" onClick=${function () { saveDistance(r); }}>Save</button>
+              </div>
+              ${editErr ? html`<span className="err">${editErr}</span>` : null}`
+            : html`<div className="row" style=${{ gap: '8px', marginTop: '10px', justifyContent: 'flex-start' }}>
+                <button className="btn-ghost" onClick=${function () { setEditing(r.id); setEditVal(P.num(P.mid(r, state))); setEditErr(null); }}>Change distance</button>
+                <button className="btn-ghost" onClick=${function () { skipRun(r, true); }}>Skip run</button>
+              </div>`}
           <div className="muted xs" style=${{ margin: '10px 0 6px' }}>Move to</div>
           <div className="daychips">${choices.map(function (c) {
             return html`<button key=${c} className=${'daychip' + (c === cur ? ' on' : '')} onClick=${function () { if (c !== cur) moveRun(r, c); }}>
@@ -349,26 +427,44 @@
           })}</div>
         </div>`;
       })}
-      ${!info.runs.length && info.block === undefined ? html`<p className="muted">No run planned. Rest, or log something else.</p>` : null}
+      ${info.skipped.map(function (r) {
+        return html`<div key=${r.id} className="card row">
+          <span className="muted"><s>${P.rangeMi(P.runMi(state, r))} mi${r.long ? ' long run' : ' run'}</s> · skipped</span>
+          <button className="btn-ghost" onClick=${function () { skipRun(r, false); }}>Undo</button>
+        </div>`;
+      })}
+      ${!info.runs.length && !info.skipped.length && info.block === undefined && !info.rest ? html`<p className="muted" style=${{ marginTop: 0 }}>No run planned this day.</p>` : null}
 
       ${info.logs.length ? html`<div className="card">
-        <div className="muted xs" style=${{ marginBottom: '4px' }}>Logged</div>
+        <div className="muted xs" style=${{ marginBottom: '4px' }}>Logged and planned</div>
         ${info.logs.map(function (l) { return html`<${LogRow} key=${l.id} log=${l} today=${props.today} confirm=${confirmDel === l.id}
           onDelete=${function () { if (confirmDel === l.id) { props.remove(l.id); setConfirmDel(null); } else setConfirmDel(l.id); }} />`; })}
       </div>` : null}
 
+      ${!info.sc ? html`<button className="sc-btn" onClick=${planSolidcore}>
+        <${Icon} name="flame" size=${22} /> ${date > props.today ? 'Plan Solidcore this day' : 'Log Solidcore this day'}</button>` : null}
+
+      ${info.rest
+        ? html`<div className="card block-card"><div className="row"><span className="strong">Rest day</span>
+            <button className="btn-ghost" onClick=${function () { setRest(false); }}>Remove rest day</button></div>
+            <div className="muted xs">No runs get moved onto this day.</div></div>`
+        : info.block === undefined ? html`<div className="card">
+            <div className="row"><span><span className="strong">Rest day</span><div className="muted xs">Keeps this day free. Runs won't be moved here.</div></span>
+            <button className="btn-ghost" onClick=${function () { setRest(true); }}>Make rest day</button></div>
+          </div>` : null}
+
       ${info.block !== undefined
         ? html`<div className="card block-card"><div className="row"><span><${Icon} name="ban" size=${16} /> ${info.block || "Can't run"}</span>
             <button className="btn-ghost" onClick=${function () { setBlock(false); }}>Unblock</button></div></div>`
-        : html`<div className="card">
+        : !info.rest ? html`<div className="card">
             <div className="muted xs" style=${{ marginBottom: '6px' }}>Can't run this day?</div>
             <div className="row" style=${{ gap: '8px' }}>
-              <input className="input" placeholder="Skiing" value=${note} onInput=${function (e) { setNote(e.target.value); }} maxLength="40" />
+              <input className="input" placeholder="Skiing" value=${note} onInput=${function (e) { setNote(e.target.value); }} maxLength="40" style=${{ marginTop: 0 }} />
               <button className="btn-ghost" onClick=${function () { setBlock(true); }}>Block day</button>
             </div>
-            <div className="muted xs" style=${{ marginTop: '6px' }}>Runs on this day move earlier in the week, long run first.</div>
-          </div>`}
-      <button className="btn" onClick=${function () { props.onLog({ type: 'run', date: date, mi: info.plannedMi || undefined }); }}>Log for this day</button>
+            <div className="muted xs" style=${{ marginTop: '6px' }}>Runs on this day move earlier in the week, long run first, but never onto a rest day.</div>
+          </div>` : null}
+      <button className="btn" onClick=${function () { props.onLog({ type: 'run', date: date, mi: info.plannedMi || undefined }); }}>Log a run this day</button>
     </${Sheet}>`;
   }
 
@@ -551,7 +647,7 @@
           var lab = i === 0 ? 'S1' : (i >= 2 && (i - 1) % 5 === 0) || i === 2 ? String(i - 1) : i === P.WEEKS.length - 1 ? 'R' : '';
           return html`<span key=${i}>${lab}</span>`;
         })}</div>
-        <div className="muted xs" style=${{ marginTop: '6px' }}>Peak plan week: 28 mi · 45.1 km</div>
+        <div className="muted xs" style=${{ marginTop: '6px' }}>Peak plan week: ${P.num(Math.max.apply(null, totals.map(function (t) { return t.planned; })))} mi · ${P.km(Math.max.apply(null, totals.map(function (t) { return t.planned; })))} km</div>
       </div>
 
       <div className=${'card' + (ramp && ramp.pct > 15 ? ' note-or' : '')}>
@@ -578,10 +674,6 @@
     var rs = useState(false), confirmReset = rs[0], setConfirmReset = rs[1];
     var fileRef = useRef(null);
 
-    function setPattern(p) {
-      props.update(function (s) { return P.rebalanceAll(Object.assign({}, s, { pattern: p })); });
-      props.toast(p === 'monwed' ? 'Weekday runs on Mon/Wed' : 'Weekday runs on Tue/Thu');
-    }
     function exportData() {
       var blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
       var a = document.createElement('a');
@@ -600,7 +692,7 @@
           var ok = s && s.version === 1 && Array.isArray(s.logs) && typeof s.moves === 'object' && typeof s.blocks === 'object' &&
             s.logs.every(function (l) { return l && typeof l.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(l.date) && TYPES[l.type]; });
           if (!ok) throw new Error('bad');
-          props.update(function () { return Object.assign({ pattern: 'tuethu', auto: {} }, s); });
+          props.update(function () { return P.migrate(withDefaults(s), props.today); });
           props.toast('Backup restored');
           props.onClose();
         } catch (err) { props.toast("That file isn't a backup from this app"); }
@@ -611,13 +703,9 @@
 
     return html`<${Sheet} title="Settings" onClose=${props.onClose}>
       <div className="card">
-        <div className="strong">Usual weekday run days</div>
-        <div className="muted sm" style=${{ marginBottom: '8px' }}>You can still move any single run from the Plan tab.</div>
-        <div className="seg">
-          <button className=${state.pattern !== 'monwed' ? 'on' : ''} onClick=${function () { setPattern('tuethu'); }}>Tue / Thu</button>
-          <button className=${state.pattern === 'monwed' ? 'on' : ''} onClick=${function () { setPattern('monwed'); }}>Mon / Wed</button>
-        </div>
-        <div className="muted xs">Weeks with three weekday runs use Tue/Wed/Thu or Mon/Wed/Thu.</div>
+        <div className="strong">Your week</div>
+        <div className="muted sm">Runs Tue and Thu (Tue, Wed and Thu from week 7) · long run Saturday · Solidcore Sunday · Monday and Friday free.
+          Move any single run from the Plan tab.</div>
       </div>
       <div className="card">
         <div className="strong">Backup</div>
@@ -633,7 +721,7 @@
         <div className="muted sm" style=${{ marginBottom: '8px' }}>Deletes all logs, moves and blocked days.</div>
         <button className=${'btn-ghost' + (confirmReset ? ' danger' : '')} onClick=${function () {
           if (!confirmReset) { setConfirmReset(true); return; }
-          props.update(function () { return P.initialState(); });
+          props.update(function () { return P.initialState(props.today); });
           props.toast('Started over'); props.onClose();
         }}>${confirmReset ? 'Tap again to delete everything' : 'Reset app'}</button>
       </div>
@@ -685,7 +773,7 @@
         return html`<button key=${t[0]} className=${tab === t[0] ? 'on' : ''} onClick=${function () { go(t[0]); }}>
           <${Icon} name=${t[1]} size=${22} /><span>${t[2]}</span></button>`;
       })}</nav>
-      ${day ? html`<${DaySheet} ...${common} date=${day} remove=${remove} onLog=${openLog} onClose=${function () { setDay(null); }} />` : null}
+      ${day ? html`<${DaySheet} ...${common} date=${day} add=${add} remove=${remove} onLog=${openLog} onClose=${function () { setDay(null); }} />` : null}
       ${settings ? html`<${Settings} ...${common} onClose=${function () { setSettings(false); }} />` : null}
       ${toast ? html`<div className="toast" role="status">${toast}</div>` : null}
     </div>`;
